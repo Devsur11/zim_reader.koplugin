@@ -62,8 +62,10 @@ local function strip_balanced(html, start_pat, nest_open, close_str)
     end
 end
 
-function M.clean(html)
+function M.clean(html, opts)
     if not html or html == "" then return html end
+    opts = opts or {}
+    local keep_images = opts.keep_images
 
     -- (1) Crop to the article-body div if present.
     local body_start = html:find('<div%s+class="[^"]-mw[%-_]parser[%-_]output')
@@ -82,12 +84,31 @@ function M.clean(html)
     html = html:gsub("<script[^>]*>.-</script>", "")
     html = html:gsub("<style[^>]*>.-</style>", "")
     html = html:gsub("<noscript[^>]*>.-</noscript>", "")
-    html = html:gsub("<svg[^>]*>.-</svg>", "")
-    html = html:gsub("<picture[^>]*>.-</picture>", "")
-    html = html:gsub("<figure[^>]*>.-</figure>", "")
+    if not keep_images then
+        html = html:gsub("<svg[^>]*>.-</svg>", "")
+        html = html:gsub("<picture[^>]*>.-</picture>", "")
+        html = html:gsub("<figure[^>]*>.-</figure>", "")
+        html = html:gsub("<img[^>]*>", "")
+    else
+        -- Rewrite image sources to extracted resource files (or drop them).
+        html = html:gsub("<img[^>]*>", function(tag)
+            local src = tag:match('src%s*=%s*"([^"]*)"') or tag:match("src%s*=%s*'([^']*)'")
+            if not src then return "" end
+            local new_src = opts.image_src and opts.image_src(src) or src
+            if not new_src then return "" end
+            tag = tag:gsub('src%s*=%s*"[^"]*"', function()
+                return 'src="' .. new_src .. '"'
+            end)
+            tag = tag:gsub("src%s*=%s*'[^']*'", function()
+                return 'src="' .. new_src .. '"'
+            end)
+            -- MuPDF only needs a single source; avoid srcset surprises.
+            tag = tag:gsub('srcset%s*=%s*"[^"]*"', "")
+            return tag
+        end)
+    end
     html = html:gsub("<audio[^>]*>.-</audio>", "")
     html = html:gsub("<video[^>]*>.-</video>", "")
-    html = html:gsub("<img[^>]*>", "")
     html = html:gsub("<link[^>]*>", "")
     html = html:gsub("<meta[^>]*>", "")
 

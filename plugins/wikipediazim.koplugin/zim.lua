@@ -301,6 +301,39 @@ function ZIM:readArticle(entry)
     return content, mime, entry
 end
 
+-- Read any content blob by URL (used for images when enabled).
+function ZIM:readContentByUrl(url)
+    local idx, exact = self:findUrlIndex("C", url)
+    if not exact then
+        idx, exact = self:findUrlIndex("I", url) -- legacy image namespace
+    end
+    if not exact then return nil end
+    local entry = self:resolveRedirect(self:getEntryByIndex(idx))
+    if not entry or entry.kind ~= "article" then return nil end
+    local content = self:readBlob(entry.cluster, entry.blob)
+    if not content then return nil end
+    return content, self:mimeOf(entry.mime) or "application/octet-stream"
+end
+
+-- Pick a random HTML article (retries because the URL pointer list also
+-- contains assets and redirects).
+function ZIM:randomArticleEntry(max_tries)
+    if self.article_count == 0 then return nil end
+    max_tries = max_tries or 80
+    for _i = 1, max_tries do
+        local idx = math.random(0, self.article_count - 1)
+        local entry = self:getEntryByIndex(idx)
+        if entry then
+            entry = self:resolveRedirect(entry)
+            if entry and entry.kind == "article" and entry.namespace == "C" then
+                local mime = self:mimeOf(entry.mime) or ""
+                if mime:match("^text/html") then return entry end
+            end
+        end
+    end
+    return nil
+end
+
 function ZIM:getMainPageEntry()
     if self.main_page == 0xFFFFFFFF then return nil end
     return self:getEntryByIndex(self.main_page)
