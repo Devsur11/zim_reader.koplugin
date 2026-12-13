@@ -87,7 +87,8 @@ function M.show(opts)
             local row = dd.rows_by_id[id]
             if row and settings[id] ~= nil then row:setValue(settings[id], false) end
         end
-        for _i, id in ipairs({ "alignment", "theme", "sideways", "hyphenation", "show_images" }) do
+        for _i, id in ipairs({ "alignment", "theme", "sideways", "hyphenation",
+            "show_images", "render_style" }) do
             local row = dd.rows_by_id[id]
             if row then row:refresh() end
         end
@@ -223,6 +224,23 @@ function M.show(opts)
             on_select = function(row)
                 settings.show_images = not settings.show_images
                 on_change("show_images", settings.show_images)
+                row:refresh()
+            end,
+        },
+        {
+            kind = "row",
+            id = "render_style",
+            close_on_select = false,
+            text_func = function()
+                return T(_("Render style: %1"),
+                    settings.render_style == "full"
+                        and _("Full")
+                        or _("Simple (default)"))
+            end,
+            on_select = function(row)
+                settings.render_style = settings.render_style == "full"
+                    and "simple" or "full"
+                on_change("render_style", settings.render_style)
                 row:refresh()
             end,
         },

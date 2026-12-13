@@ -44,6 +44,7 @@ local SETTING_PARA        = "wikipediazim_paragraph_spacing"
 local SETTING_ALIGN       = "wikipediazim_alignment"
 local SETTING_HYPHEN      = "wikipediazim_hyphenation"
 local SETTING_IMAGES      = "wikipediazim_show_images"
+local SETTING_RENDER_STYLE = "wikipediazim_render_style"
 local SETTING_SIDEWAYS    = "wikipediazim_sideways"
 local SETTING_BOOKMARKS   = "wikipediazim_bookmarks"
 local LEGACY_PATH_SETTING = "wikipediazim_path"   -- old single-file setting
@@ -53,6 +54,7 @@ local DEFAULT_FONT_SIZE = 26
 local DEFAULT_LINE_SPACING = 1.2
 local DEFAULT_MARGIN = 0
 local DEFAULT_PARA = 0.45
+local DEFAULT_RENDER_STYLE = "simple"
 
 local IMAGE_ROOT = "/tmp/wikipediazim_images"
 local MAX_IMAGE_BYTES = 4 * 1024 * 1024
@@ -86,6 +88,7 @@ function WikipediaZim:init()
     self.current_title = nil
     self.current_viewer = nil
     self.current_resource_dir = nil
+    self.current_page_css = nil
     self.active_base = nil
     self.image_counter = 0
 
@@ -100,6 +103,9 @@ function WikipediaZim:init()
     self.alignment    = G_reader_settings:readSetting(SETTING_ALIGN)   or "left"
     self.hyphenation  = G_reader_settings:isTrue(SETTING_HYPHEN)
     self.show_images  = G_reader_settings:isTrue(SETTING_IMAGES)
+    -- Only two values; anything else (including a missing setting) is Simple.
+    self.render_style = G_reader_settings:readSetting(SETTING_RENDER_STYLE) == "full"
+        and "full" or DEFAULT_RENDER_STYLE
     self.sideways     = G_reader_settings:isTrue(SETTING_SIDEWAYS)
 
     -- Image cache lives on tmpfs: purge stale extractions from a previous run.
@@ -233,6 +239,7 @@ function WikipediaZim:_settingsTable()
         alignment = self.alignment,
         hyphenation = self.hyphenation,
         show_images = self.show_images,
+        render_style = self.render_style,
         sideways = self.sideways,
         dark = G_reader_settings:isTrue("night_mode"),
     }
@@ -248,6 +255,7 @@ function WikipediaZim:_saveSettings()
     G_reader_settings:saveSetting(SETTING_ALIGN,     self.alignment)
     G_reader_settings:saveSetting(SETTING_HYPHEN,    self.hyphenation)
     G_reader_settings:saveSetting(SETTING_IMAGES,    self.show_images)
+    G_reader_settings:saveSetting(SETTING_RENDER_STYLE, self.render_style)
     G_reader_settings:saveSetting(SETTING_SIDEWAYS,  self.sideways)
     -- saveSetting() only updates the in-memory table; flush() writes it to
     -- settings.reader.lua so the values survive a restart.
@@ -274,11 +282,14 @@ function WikipediaZim:_resetSettings()
     self.alignment = "left"
     self.hyphenation = false
     self.show_images = false
+    self.render_style = DEFAULT_RENDER_STYLE
     self.sideways = false
     self:_saveSettings()
     self:_setNightMode(false)
     if self.current_viewer then
-        self.current_viewer:updateSettings(self:_settingsTable())
+        -- The HTML was cleaned with the old style/image settings; read it
+        -- again so the reset is reflected in the article, not just the CSS.
+        self:_refreshCurrent()
     end
     return self:_settingsTable()
 end
@@ -301,6 +312,8 @@ function WikipediaZim:_applySetting(key, value)
         self.hyphenation = value
     elseif key == "show_images" then
         self.show_images = value
+    elseif key == "render_style" then
+        self.render_style = value == "full" and "full" or DEFAULT_RENDER_STYLE
     elseif key == "sideways" then
         self.sideways = value
     elseif key == "dark" then
@@ -309,7 +322,8 @@ function WikipediaZim:_applySetting(key, value)
     end
 
     self:_saveSettings()
-    if key == "show_images" then
+    if key == "show_images" or key == "render_style" then
+        -- Both change the cleaned HTML, so the article has to be re-read.
         self:_refreshCurrent()
     elseif self.current_viewer then
         self.current_viewer:updateSettings(self:_settingsTable())
@@ -471,7 +485,19 @@ function WikipediaZim:_imageExtractor(entry)
 end
 
 function WikipediaZim:_cleanHtml(html, entry)
-    local opts = { keep_images = self.show_images }
+    local full = self.render_style == "full"
+    local opts = { keep_images = self.show_images, full = full }
+    -- Full style needs the page's stylesheets, which live inside the ZIM.
+    if full and html and entry and entry._base then
+        local z = self.library:open(entry._base)
+        if z then
+            opts.load_css = function(href)
+                local path = UrlPath.resolve(entry.url, href)
+                if not path then return nil end
+                return z:readContentByUrl(path)
+            end
+        end
+    end
     local resource_dir
     if self.show_images and html and html:lower():find("<img", 1, true) then
         local dir, image_src = self:_imageExtractor(entry)
@@ -480,7 +506,8 @@ function WikipediaZim:_cleanHtml(html, entry)
             opts.image_src = image_src
         end
     end
-    return HtmlClean.clean(html, opts), resource_dir
+    local cleaned, page_css = HtmlClean.clean(html, opts)
+    return cleaned, resource_dir, page_css
 end
 
 function WikipediaZim:_refreshCurrent()
@@ -490,11 +517,14 @@ function WikipediaZim:_refreshCurrent()
     if not z then return end
     local ok, html, mime = pcall(function() return z:readArticle(e) end)
     if not ok or not html or not mime or not mime:match("^text/html") then return end
-    local cleaned, resource_dir = self:_cleanHtml(html, e)
+    local cleaned, resource_dir, page_css = self:_cleanHtml(html, e)
     self.current_html = cleaned
     self.current_resource_dir = resource_dir
+    self.current_page_css = page_css
     if self.current_viewer then
-        self.current_viewer:setHtml(cleaned, self:_settingsTable(), resource_dir)
+        local opts = self:_settingsTable()
+        opts.page_css = page_css
+        self.current_viewer:setHtml(cleaned, opts, resource_dir)
     else
         self:_showViewer()
     end
@@ -761,11 +791,12 @@ function WikipediaZim:openEntry(entry, push_history)
         self.forward_history = {}
     end
 
-    local cleaned, resource_dir = self:_cleanHtml(html, resolved)
+    local cleaned, resource_dir, page_css = self:_cleanHtml(html, resolved)
     self.current_entry = resolved
     self.current_title = resolved.title ~= "" and resolved.title or resolved.url
     self.current_html  = cleaned
     self.current_resource_dir = resource_dir
+    self.current_page_css = page_css
     self:_showViewer()
 end
 
@@ -778,6 +809,7 @@ function WikipediaZim:_showViewer()
     local opts = self:_settingsTable()
     opts.title        = self.current_title or ""
     opts.html         = self.current_html
+    opts.page_css     = self.current_page_css
     opts.html_resource_directory = self.current_resource_dir
     opts.can_go_back  = #self.history > 0
     opts.can_go_forward = #self.forward_history > 0

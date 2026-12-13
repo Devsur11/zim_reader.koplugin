@@ -17,7 +17,9 @@ plugins/wikipediazim.koplugin/
   splitfile.lua     virtual file: reads a ZIM that's been split for FAT32
   htmlclean.lua     strips Vector skin chrome, infobox/navbox tables,
                     hatnotes, embedded <style> - drops ~70% of HTML weight
-                    so MuPDF only renders the prose; can keep/rewrite images
+                    so MuPDF only renders the prose; can keep/rewrite images.
+                    With the "Full" render style nothing is stripped and the
+                    article's own CSS is handed to MuPDF
   urlpath.lua       resolves relative links ("../b/page.html", "./x")
                     against the current article before ZIM lookup
   dropdown.lua      compact dropdown panel + inline slider rows
@@ -26,6 +28,7 @@ plugins/wikipediazim.koplugin/
   viewer.lua        Kiwix-style top toolbar + ScrollHtmlWidget content
 split_zim.py        Desktop-side helper: splits a >4 GB ZIM into FAT32-safe parts
 tests/test_urlpath.lua  unit tests for link/path resolution (run with luajit)
+tests/test_htmlclean.lua  unit tests for Simple/Full HTML cleaning
 ```
 
 The repo does **not** ship any ZIM files. They are huge (multiple GB), and you should always download the latest release directly from Kiwix.
@@ -151,7 +154,8 @@ Open the **sliders** icon in the search field (or `... → Reading settings`). E
 - **Sideways paging** - On/Off. When on, a horizontal progress bar at the bottom replaces the right-hand vertical scrollbar, and **swipe left to go forward / swipe right to go back**. Tap the left/right half of the page to page backwards/forwards.
 - **Hyphenation** - On/Off.
 - **Show images** - On/Off. Images referenced by the article are extracted from the ZIM into `/tmp/wikipediazim_images` and rendered by MuPDF; individual images over 4 MB and articles totalling over 24 MB are skipped to protect memory.
-- **Reset to defaults** - restores the default font, size, margins, spacing, alignment and toggles.
+- **Render style** - **Simple** (default) or **Full**. Simple strips the article down to its prose (no Vector chrome, tables/infoboxes, hatnotes, references or embedded CSS), which is the fastest and most readable on a 6" screen. Full hands the article to MuPDF almost untouched: tables, infoboxes, figures, captions and lists are kept, and the ZIM's own stylesheets are read from the archive and inlined (CSS variables resolved to plain values, `@media` colour-theme blocks flattened to their last definition). Absolute font sizes in the page CSS and in inline `style=""` attributes (e.g. the `font:14px` chapter navbar pandoc writes) are converted to `em`, so the font-size slider keeps working. MuPDF always controls page layout, so CSS features it does not implement (`display:grid`/`flex`, `border-radius`, `float`, inline SVG, MathML, scripts) are ignored and those containers degrade to stacked blocks. Full is noticeably slower on long articles.
+- **Reset to defaults** - restores the default font, size, margins, spacing, alignment, render style and toggles.
 
 Adjusting a value refreshes only that row and the article content; the toolbar and dropdown are not rebuilt. Dragging a slider updates the slider/value while dragging and re-renders the article when you release it, avoiding full-menu flicker. Fast flicks are treated as swipes, so quick slider drags commit too.
 
@@ -166,7 +170,7 @@ The ZIM file handle is opened **once per KOReader session** (lazily, on first ar
 | Open ZIM (first time) | <50 ms | Reads 80-byte header + MIME list. Splitfile opens N FDs. |
 | Title search | ~30-60 ms | ~24 disk seeks for binary search through 19 M entries |
 | Cluster fetch + decompress | ~50-200 ms | ~2 MB compressed → libzstd via FFI |
-| HTML clean | <5 ms | Strips chrome/infoboxes/styles → ~30% of original size |
+| HTML clean | <5 ms | Strips chrome/infoboxes/styles → ~30% of original size (Full style keeps everything, so expect a larger/slower render) |
 | Image extraction (if enabled) | ~50-300 ms | Reads image blobs + writes them to `/tmp`; capped at 4 MB/image, 24 MB/article |
 | MuPDF render | ~200-800 ms | Dominant cost on Kindle CPU; heavily reduced by `htmlclean` |
 | Cluster cache hit | <5 ms | Linked articles in same cluster (~200 articles each) |
@@ -177,6 +181,7 @@ If a load feels slow, check `koreader.log`. The most common culprit is a very lo
 
 - **Images are optional.** The "mini" Wikipedia ZIM has no images at all. With **Reading settings → Show images** enabled, images referenced by the HTML are extracted from the ZIM into `/tmp/wikipediazim_images` and rendered. Images over 4 MB, or beyond 24 MB per article, are skipped to protect the Kindle's memory. Images are cleaned up on document close/restart.
 - **Title case.** Search auto-capitalises the first letter (Wikipedia URL convention). Searching `iphone` won't find `IPhone`; type `IPhone`.
+- **Duplicate title previews.** Some ZIM generators (e.g. the T.REX Field Manual Vault) put a truncated copy of a title in a bold `class="desig"` span right before the full title, which made every link look duplicated. The cleaner drops that span when it merely repeats the text that follows it (in both render styles); real designations such as `FM 21-76` are kept.
 - **Full-text search.** Not supported. The ZIM has a Xapian full-text index (`X/fulltext/xapian`), but reading Xapian from Lua would mean shipping a port of libxapian. Title-prefix search is enough for almost all real-world lookups.
 - **External links** (http/https/mailto) show a brief notice and don't navigate - you're offline.
 - **LZMA2 clusters.** The `2026-03 mini` ZIM is 100% zstd. If you point the plugin at an older ZIM that uses LZMA2, decompression goes through `liblzma`, which KOReader bundles on most platforms.
@@ -191,10 +196,11 @@ If `libzstd not available` appears: the linker couldn't find the library. KORead
 
 ## Tests
 
-The link/path resolver has standalone unit tests (no KOReader or ZIM needed):
+The link/path resolver and the HTML cleaner have standalone unit tests (no KOReader or ZIM needed):
 
 ```
 luajit tests/test_urlpath.lua
+luajit tests/test_htmlclean.lua
 ```
 
 ## Credits

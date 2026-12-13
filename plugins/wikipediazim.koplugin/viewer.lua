@@ -122,12 +122,25 @@ local function makeCss(opts)
             '@font-face { font-family:"WZIMSelected"; src:url("%s"); }\n', path)
         family = '"WZIMSelected", serif'
     end
-    return font_face_css .. string.format([[
+    local base = string.format([[
         /* MuPDF's default page margin would leave an unremovable gutter even
            when the side-margin setting is 0. Zero it so 0 em means 0. */
         @page { margin:0; }
         body { margin:%.2fem; font-family:%s; line-height:%.2f;
                text-align:%s; hyphens:%s; -webkit-hyphens:%s; }
+        img  { max-width:100%%; height:auto; }
+    ]], opts.margin_em or 0, family, opts.line_spacing or 1.2,
+        opts.alignment == "justify" and "justify" or "left", hyph, hyph)
+
+    if opts.render_style == "full" then
+        -- Full style keeps every element and the page's own CSS (passed in
+        -- via page_css), so only the reading settings are imposed here. No
+        -- heading/paragraph overrides and no display:none: the document styles
+        -- itself and MuPDF ignores whatever CSS it cannot implement.
+        return font_face_css .. base .. "a { text-decoration:underline; }\n"
+    end
+
+    return font_face_css .. base .. string.format([[
         h1   { font-size:1.35em; margin:0.5em 0 0.25em; }
         h2   { font-size:1.2em;  margin:0.7em 0 0.25em;
                border-bottom:1px solid #aaa; padding-bottom:0.1em; }
@@ -136,11 +149,8 @@ local function makeCss(opts)
         a    { text-decoration:underline; color:inherit; }
         ul,ol{ margin:0.25em 0 0.45em 1em; padding:0; }
         sup,sub{ font-size:75%%; }
-        img  { max-width:100%%; height:auto; }
         .reference,.mw-editsection,.noprint{ display:none; }
-    ]], opts.margin_em or 0, family, opts.line_spacing or 1.2,
-        opts.alignment == "justify" and "justify" or "left", hyph, hyph,
-        opts.paragraph_spacing or 0.45)
+    ]], opts.paragraph_spacing or 0.45)
 end
 
 -- CenterContainer that also records its own position, so progress-bar
@@ -182,6 +192,17 @@ function ViewerHtmlWidget:onScrollText(arg, ges)
         return false
     end
     return ScrollHtmlWidget.onScrollText(self, arg, ges)
+end
+
+-- Jump to a 1-based page of the laid-out HTML (used by #anchor links).
+function ViewerHtmlWidget:scrollToPage(page_num)
+    local box = self.htmlbox_widget
+    if not box then return end
+    local count = math.max(box.page_count, 1)
+    page_num = math.max(1, math.min(page_num, count))
+    -- scrollToRatio() maps a ratio to 1 + floor(count * ratio), so the centre
+    -- of the page gives exactly the requested page.
+    self:scrollToRatio((page_num - 0.5) / count)
 end
 
 -- InputText that turns the toolbar field into a real inline text box.
@@ -439,6 +460,7 @@ end
 local Viewer = InputContainer:extend{
     title = "",
     html = "",
+    page_css = nil,
     html_resource_directory = nil,
     font_size = 26,
     font_face = nil,
@@ -448,6 +470,7 @@ local Viewer = InputContainer:extend{
     paragraph_spacing = 0.45,
     alignment = "left",
     hyphenation = false,
+    render_style = "simple",
     sideways = false,
     is_bookmarked = false,
     last_query = nil,
@@ -710,9 +733,15 @@ end
 
 function Viewer:_makeHtmlWidget(w, h)
     local sideways = self.sideways
-    local widget = ViewerHtmlWidget:new{
+    -- Declared before the constructor: the link callback below needs to refer
+    -- to this widget, and a `local` only enters scope after its initialiser.
+    local widget
+    widget = ViewerHtmlWidget:new{
         html_body = self.html,
-        css = makeCss(self),
+        -- Page CSS (Full style) has to go through this slot: MuPDF only reads
+        -- stylesheets from <head>, which HtmlBoxWidget builds around the body.
+        -- Keep it before the reader CSS so the reading settings still win.
+        css = (self.page_css or "") .. makeCss(self),
         default_font_size = self.font_size,
         width = w,
         height = h,
@@ -722,8 +751,18 @@ function Viewer:_makeHtmlWidget(w, h)
         text_scroll_span = sideways and 0 or Screen:scaleBySize(12),
         html_resource_directory = self.html_resource_directory,
         html_link_tapped_callback = function(link)
-            local href = link and (link.uri or link.url)
-            if href and self.on_link then self.on_link(href) end
+            if not link then return end
+            -- In-document anchors (#section) resolve to a page/position in
+            -- the laid-out HTML; scroll there instead of treating them as
+            -- ZIM lookups.
+            if link.page ~= nil then
+                widget:scrollToPage(link.page + 1) -- MuPDF pages are 0-based
+                return
+            end
+            local href = link.uri or link.url
+            if href and href ~= "" then
+                if self.on_link then self.on_link(href) end
+            end
         end,
     }
     widget.on_progress = function(html_widget)
