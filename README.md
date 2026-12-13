@@ -161,6 +161,20 @@ Adjusting a value refreshes only that row and the article content; the toolbar a
 
 The device's hardware page-turn buttons scroll the article (KOReader's standard ScrollHtmlWidget behaviour).
 
+### Opening the main page from other plugins
+
+The plugin registers a general KOReader action, so the main page can be launched without opening the menu:
+
+- **Gestures / hotkeys / profiles / quick menu**: pick **ZIM Reader: open main page** in KOReader's action list.
+- **From another plugin (event)**: `UIManager:sendEvent(Event:new("OpenZimReaderMainPage"))`.
+- **From another plugin (direct call)**:
+  ```lua
+  local plugin = require("pluginloader"):getPluginInstance("wikipediazim")
+  if plugin then plugin:openMainPage() end
+  ```
+
+The action works from both the file manager and the reader, and it reuses the already-open viewer when there is one.
+
 ## Performance notes
 
 The ZIM file handle is opened **once per KOReader session** (lazily, on first article open) and kept open. Every subsequent article - whether you searched for it or tapped a link - reuses that handle. There is no "reload"; you can verify by checking `koreader.log` for the single `wikipediazim: opened …` line per session.

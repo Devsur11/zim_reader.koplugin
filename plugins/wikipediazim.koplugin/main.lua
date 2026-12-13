@@ -125,6 +125,19 @@ function WikipediaZim:init()
     end
 
     self.ui.menu:registerToMainMenu(self)
+
+    -- Expose "open main page" to KOReader's action system, so gestures,
+    -- hotkeys, profiles and other UI plugins can launch it (they either use
+    -- the registered Dispatcher action or send the event directly).
+    local ok, Dispatcher = pcall(require, "dispatcher")
+    if ok and Dispatcher then
+        Dispatcher:registerAction("zim_reader_open_main_page", {
+            category = "none",
+            event = "OpenZimReaderMainPage",
+            title = _("ZIM Reader: open main page"),
+            general = true,
+        })
+    end
 end
 
 function WikipediaZim:_folder()
@@ -756,6 +769,13 @@ function WikipediaZim:openMainPage()
     entry._base = base
     self.active_base = base
     self:openEntry(entry, self.current_entry ~= nil)
+end
+
+-- Handles the Dispatcher action above and a direct
+-- Event:new("OpenZimReaderMainPage") from other plugins.
+function WikipediaZim:onOpenZimReaderMainPage()
+    self:openMainPage()
+    return true
 end
 
 function WikipediaZim:openEntry(entry, push_history)
